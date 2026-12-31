@@ -131,6 +131,10 @@ local state = {
 }
 local ui = { sw = 0, sh = 0, cx = 0, cy = 0, title_w = 0, sub_w = 0, aim_x = 0, aim_y = 0, timer_x = 0, timer_y = 0, fonts = {} }
 
+local DOTA_SOUNDS = {
+    "firstblood.mp3", "announcer_kill_double_01.mp3", "announcer_kill_triple_01.mp3",
+    "announcer_kill_ultra_01.mp3", "announcer_kill_rampage_01.mp3", "holyshit_3.mp3"
+}
 local weapon_ranges = {
     [22] = 35.0, [23] = 35.0, [24] = 35.0, [25] = 40.0, [26] = 35.0, [27] = 40.0,
     [28] = 35.0, [29] = 45.0, [30] = 70.0, [31] = 90.0, [32] = 35.0, [33] = 100.0, [34] = 300.0
@@ -153,8 +157,10 @@ local info_items = {
 local lomka_anims = { crckdeth1 = true, crckdeth3 = true }
 local inactive_statuses = { SUSPECT_CAUGHT=true, CAUGHT=true, CLOSED=true, ARCHIVED=true, DONE=true, COMPLETED=true, RESOLVED=true }
 local active_statuses = { ORDER_ASSIGNED=true, ACTIVE=true, WANTED=true, SEARCH=true, OPEN=true }
+local cop_nick_tags = { "fbi", "sapd", "lspd", "sfpd", "lvpd", "police" }
 
 local function trimStr(s) return (s or ""):match("^%s*(.-)%s*$") end
+local function argb(alpha, rgb) return bit.bor(bit.lshift(alpha, 24), rgb) end
 local function isSampInputBlocked()
     if not isSampAvailable() then return false end
     return sampIsChatInputActive() or sampIsDialogActive() or (isSampfuncsConsoleActive and isSampfuncsConsoleActive())
@@ -194,15 +200,14 @@ local function isCopPlayer(id)
         if ok_m and cop_skins[model] then mdc.cops[id] = true; return true end
     end
     local nick = (sampGetPlayerNickname(id) or ""):lower()
-    if nick:find("fbi") or nick:find("sapd") or nick:find("lspd") or nick:find("sfpd") or nick:find("lvpd") or nick:find("police") then
-        mdc.cops[id] = true; return true
+    for _, tag in ipairs(cop_nick_tags) do
+        if nick:find(tag, 1, true) then mdc.cops[id] = true; return true end
     end
     return false
 end
 local function getAliveEnemyPed(id, my_id)
     if id == my_id or not sampIsPlayerConnected(id) then mdc.cops[id] = nil; return nil end
-    if sampIsPlayerNpc and sampIsPlayerNpc(id) then return nil end
-    if isCopPlayer(id) then return nil end
+    if (sampIsPlayerNpc and sampIsPlayerNpc(id)) or isCopPlayer(id) then return nil end
     local r, ped = sampGetCharHandleBySampPlayerId(id)
     if not r or not doesCharExist(ped) or ped == PLAYER_PED or isCharDead(ped) then return nil end
     return ped
@@ -272,10 +277,20 @@ local function isRemoteVersionNewer(rv, lv)
     local ra, rb, rc = parseVersionTuple(rv); local la, lb, lc = parseVersionTuple(lv)
     if ra ~= la then return ra > la end; if rb ~= lb then return rb > lb end; return rc > lc
 end
+local function readFileAll(rel, mode)
+    local f = io.open(getAbsPath(rel), mode or "r")
+    if not f then return nil end
+    local d = f:read("*a") or ""; f:close(); return d
+end
+local function writeFileAll(rel, data, mode)
+    local f = io.open(getAbsPath(rel), mode or "w")
+    if not f then return false end
+    f:write(data); f:close(); return true
+end
 local function psDownloadFile(url, out_rel)
     if not ffi_ok then return false, "FFI недоступен" end
     local err_abs = getAbsPath(upd.err_file):gsub("'", "''")
-    local ec = io.open(getAbsPath(upd.err_file), "wb"); if ec then ec:write(""); ec:close() end
+    writeFileAll(upd.err_file, "", "wb")
     local ps = table.concat({
         "param([string]$Url, [string]$OutFile)",
         "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12",
@@ -283,20 +298,22 @@ local function psDownloadFile(url, out_rel)
         "  [System.IO.File]::WriteAllBytes($OutFile, $r.RawContentStream.ToArray())",
         "} catch { [System.IO.File]::WriteAllText('" .. err_abs .. "', $_.Exception.Message, [System.Text.Encoding]::UTF8) }"
     }, "\r\n")
-    local pf = io.open(getAbsPath(upd.ps_script), "wb"); if not pf then return false, "не удалось создать ps1" end
-    pf:write(ps); pf:close()
+    if not writeFileAll(upd.ps_script, ps, "wb") then return false, "не удалось создать ps1" end
     runHiddenCommandWait(string.format('powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "%s" -Url "%s" -OutFile "%s"', getAbsPath(upd.ps_script), url, getAbsPath(out_rel)), 12000)
     wait(60)
-    local ef = io.open(getAbsPath(upd.err_file), "r"); local err_txt = ef and trimStr((ef:read("*a") or ""):gsub("[\r\n]+", " ")) or ""; if ef then ef:close() end
+    local err_txt = trimStr((readFileAll(upd.err_file, "r") or ""):gsub("[\r\n]+", " "))
     return err_txt == "", err_txt
 end
+local function resolveTargetScriptPath()
+    return doesFileExist(getAbsPath("moonloader/fuck.lua")) and "moonloader/fuck.lua" or "moonloader/fuck_3.lua"
+end
 local function rollbackFuckScript()
-    local bf = io.open(getAbsPath(upd.bak_file), "rb"); if not bf then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Бэкап не найден.", -1); return end
-    local data = bf:read("*a") or ""; bf:close()
+    local data = readFileAll(upd.bak_file, "rb")
+    if not data then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Бэкап не найден.", -1); return end
     if #data < 4096 then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Бэкап повреждён.", -1); return end
-    local target = doesFileExist(getAbsPath("moonloader/fuck.lua")) and "moonloader/fuck.lua" or "moonloader/fuck_3.lua"
-    local wf = io.open(getAbsPath(target), "wb"); if not wf then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Не удалось восстановить скрипт.", -1); return end
-    wf:write(data); wf:close()
+    if not writeFileAll(resolveTargetScriptPath(), data, "wb") then
+        sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Не удалось восстановить скрипт.", -1); return
+    end
     sampAddChatMessage("{00FF00}[Fuck.lua UPD] {FFFFFF}Откат выполнен, перезагружаю...", -1)
     if thisScript() and thisScript().reload then thisScript():reload() end
 end
@@ -308,7 +325,7 @@ function checkAndUpdateFuckScript(only_check, silent_if_same)
     lua_thread.create(function()
         local ok, err = psDownloadFile(upd.manifest_url, upd.manifest_file)
         if not ok then if not silent_if_same then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Ошибка манифеста: " .. err, -1) end; upd.running = false; return end
-        local mf = io.open(getAbsPath(upd.manifest_file), "r"); local raw = mf and (mf:read("*a") or "") or ""; if mf then mf:close() end
+        local raw = readFileAll(upd.manifest_file, "r") or ""
         local rv, dl = raw:match('"version"%s*:%s*"([^"]+)"'), raw:match('"url"%s*:%s*"([^"]+)"')
         if not rv or not dl or dl == "" then if not silent_if_same then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Некорректный version.json.", -1) end; upd.running = false; return end
         if not isRemoteVersionNewer(rv, SCRIPT_VERSION) then
@@ -319,13 +336,15 @@ function checkAndUpdateFuckScript(only_check, silent_if_same)
         if only_check then sampAddChatMessage("{78909C}Для установки введите /fuckupdate", -1); upd.running = false; return end
         local ok_dl, err_dl = psDownloadFile(dl, upd.new_file)
         if not ok_dl then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Ошибка скачивания: " .. err_dl, -1); upd.running = false; return end
-        local nf = io.open(getAbsPath(upd.new_file), "rb"); local code = nf and (nf:read("*a") or "") or ""; if nf then nf:close() end
-        if #code < 4096 or code:match("^%s*<") or code:find("404: Not Found", 1, true) then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Скачан некорректный файл.", -1); upd.running = false; return end
-        local target = doesFileExist(getAbsPath("moonloader/fuck.lua")) and "moonloader/fuck.lua" or "moonloader/fuck_3.lua"
-        local cur = io.open(getAbsPath(target), "rb")
-        if cur then local cd = cur:read("*a") or ""; cur:close(); local bak = io.open(getAbsPath(upd.bak_file), "wb"); if bak then bak:write(cd); bak:close() end end
-        local out = io.open(getAbsPath(target), "wb"); if not out then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Файл занят.", -1); upd.running = false; return end
-        out:write(code); out:close(); os.remove(getAbsPath(upd.new_file))
+        local code = readFileAll(upd.new_file, "rb")
+        if not code then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Файл обновления не создан.", -1); upd.running = false; return end
+        if code:match("^%s*<") or code:find("404: Not Found", 1, true) then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Сервер вернул HTML/404 вместо Lua.", -1); upd.running = false; return end
+        if #code < 4096 then sampAddChatMessage(string.format("{FF5555}[Fuck.lua UPD] {FFFFFF}Скачан некорректный файл (%d Б).", #code), -1); upd.running = false; return end
+        local target = resolveTargetScriptPath()
+        local cur = readFileAll(target, "rb")
+        if cur then writeFileAll(upd.bak_file, cur, "wb") end
+        if not writeFileAll(target, code, "wb") then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Файл занят.", -1); upd.running = false; return end
+        os.remove(getAbsPath(upd.new_file))
         sampAddChatMessage("{00FF00}[Fuck.lua UPD] {FFFFFF}Обновлено до " .. rv .. ", перезагружаю...", -1)
         upd.running = false
         if thisScript() and thisScript().reload then thisScript():reload() end
@@ -335,6 +354,10 @@ end
 local function mdcClearBlip(id) local b = mdc.blips[id]; if b then if doesBlipExist(b) then removeBlip(b) end; mdc.blips[id] = nil end end
 local function mdcClearAll() for id in pairs(mdc.blips) do mdcClearBlip(id) end end
 local function mdcReset() mdc.waiting, mdc.silent, mdc.pid, mdc.req_id = false, false, -1, -1 end
+local function mdcClearPlayerState(id)
+    mdc.cops[id], mdc.wanted[id], mdc.clean[id], mdc.announced_wanted[id], cop.ejected[id] = nil, nil, nil, nil, nil
+    mdcClearBlip(id)
+end
 local function mdcMarkClean(id, now)
     if type(id) ~= "number" or id < 0 then return end
     local nick = sampIsPlayerConnected(id) and (sampGetPlayerNickname(id) or "") or ""
@@ -357,7 +380,12 @@ end
 function findPlayerIdByNick(nick)
     if not nick or nick == "" or not isSampAvailable() then return -1 end
     local t = nick:lower()
-    for id = 0, 1003 do if sampIsPlayerConnected(id) then local pn = sampGetPlayerNickname(id); if pn and pn:lower() == t then return id end end end
+    for id = 0, 1003 do
+        if sampIsPlayerConnected(id) then
+            local pn = sampGetPlayerNickname(id)
+            if pn and pn:lower() == t then return id end
+        end
+    end
     return -1
 end
 local function removeArrestedFromWantedDb(nick, pid, now, reason)
@@ -402,10 +430,13 @@ local function mdcNextId(now)
                 end
             end
         elseif mdc.wanted[id] or mdc.clean[id] or mdc.blips[id] then
-            mdc.wanted[id], mdc.clean[id], mdc.announced_wanted[id] = nil, nil, nil; mdcClearBlip(id)
+            mdcClearPlayerState(id)
         end
     end
     return best_id
+end
+local function drawCenteredText(font, text, x, y, color)
+    renderFontDrawText(font, text, x - math.floor(renderGetFontDrawTextLength(font, text) / 2), y, color)
 end
 local function drawMdcRadar()
     if not state.active or not mdc.enabled or not doesCharExist(PLAYER_PED) then return end
@@ -423,8 +454,8 @@ local function drawMdcRadar()
                     local afk = (sampIsPlayerPaused and sampIsPlayerPaused(id)) and " [AFK]" or ""
                     local lbl = string.format("%s[%d*] %s [%d]%s (%.0f м)", prefix, d.stars, nick, id, afk, dist)
                     renderDrawBox(sx - 6, sy - 6, 12, 12, car ~= 0 and 0xFFFF0000 or 0xFFFF2400); renderDrawBox(sx - 3, sy - 3, 6, 6, 0xFFFFFFFF)
-                    renderFontDrawText(ui.fonts.dist, lbl, sx - math.floor(renderGetFontDrawTextLength(ui.fonts.dist, lbl) / 2), sy - 25, 0xFFFF2400)
-                    renderFontDrawText(ui.fonts.dist, d.crime, sx - math.floor(renderGetFontDrawTextLength(ui.fonts.dist, d.crime) / 2), sy - 39, 0xFFFFD700)
+                    drawCenteredText(ui.fonts.dist, lbl, sx, sy - 25, 0xFFFF2400)
+                    drawCenteredText(ui.fonts.dist, d.crime, sx, sy - 39, 0xFFFFD700)
                 end
             end
         else mdcClearBlip(id) end
@@ -437,7 +468,7 @@ local function drawMdcRadar()
                     local tx, ty, tz = getCharCoordinates(ped)
                     if isPointOnScreen(tx, ty, tz + 1.1, 0.5) then
                         local sx, sy = convert3DCoordsToScreen(tx, ty, tz + 1.1)
-                        if sx then local lbl = "ID " .. id .. " [ЧИСТ]"; renderFontDrawText(ui.fonts.dist, lbl, sx - math.floor(renderGetFontDrawTextLength(ui.fonts.dist, lbl) / 2), sy - 20, 0xFF66FF66) end
+                        if sx then drawCenteredText(ui.fonts.dist, "ID " .. id .. " [ЧИСТ]", sx, sy - 20, 0xFF66FF66) end
                     end
                 end
             end
@@ -479,7 +510,8 @@ local function parseMostWantedPayload(raw, is_cache)
     for obj in raw:gmatch("%b{}") do
         if not (obj:match('"rang"%s*:') and obj:match('"agentNo"%s*:')) then
             local st_v = obj:match('"status"%s*:%s*"([^"]*)"')
-            local ok_s = (not st_v or st_v == "") or (not inactive_statuses[st_v:upper()] and (active_statuses[st_v:upper()] or st_v:upper():find("ACTIVE") or st_v:upper():find("WANTED")))
+            local st_u = (st_v or ""):upper()
+            local ok_s = (st_u == "") or (not inactive_statuses[st_u] and (active_statuses[st_u] or st_u:find("ACTIVE", 1, true) or st_u:find("WANTED", 1, true)))
             local nick = ok_s and obj:match('"nick"%s*:%s*"([^"]+)"')
             if nick and nick:find("_") then
                 nick = trimStr(utf8ToCp1251(decodeJsonEscapes(nick))); local k = nick:lower()
@@ -490,8 +522,8 @@ local function parseMostWantedPayload(raw, is_cache)
     return result
 end
 local function loadMostWantedCache()
-    local f = io.open(mw.file, "r"); if not f then return false end
-    local p = parseMostWantedPayload(f:read("*a") or "", true); f:close()
+    local raw = readFileAll(mw.file, "r"); if not raw then return false end
+    local p = parseMostWantedPayload(raw, true)
     if #p > 0 then mw.list = p; if mw.last_sync == "не синхронизировано" then mw.last_sync = "кэш" end; return true end
     return false
 end
@@ -509,15 +541,16 @@ function syncMostWantedFromSite(silent)
             "  [System.IO.File]::WriteAllText($OutFile, [System.Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()), [System.Text.Encoding]::new($false))",
             "} catch { [System.IO.File]::WriteAllText('" .. err_abs .. "', $_.Exception.Message, [System.Text.Encoding]::new($false)) }"
         }, "\r\n")
-        local pf = io.open(mw.ps_script, "wb"); if pf then pf:write(ps); pf:close() end
+        writeFileAll(mw.ps_script, ps, "wb")
         runHiddenCommandWait(string.format('powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "%s" -Url "%s" -OutFile "%s"', getAbsPath(mw.ps_script), mw.url, getAbsPath(mw.raw_cache)), 9000)
         wait(60)
-        local f = io.open(mw.raw_cache, "rb"); local body = f and f:read("*a") or ""; if f then f:close() end
+        local body = readFileAll(mw.raw_cache, "rb") or ""
         local p = parseMostWantedPayload(body, false)
-        local ef = io.open(mw.err_log, "r"); mw.last_error = ef and trimStr((ef:read("*a") or ""):gsub("[\r\n]+", " ")) or ""; if ef then ef:close() end
+        mw.last_error = trimStr((readFileAll(mw.err_log, "r") or ""):gsub("[\r\n]+", " "))
         if #p > 0 then
             mw.list, mw.last_error, mw.last_sync = p, "", getMskDateTimeSafe()
-            local sf = io.open(mw.file, "w"); if sf then for _, v in ipairs(mw.list) do sf:write(v.nick, " | ", v.reason, "\n") end; sf:close() end
+            local lines = {}; for _, v in ipairs(mw.list) do lines[#lines + 1] = v.nick .. " | " .. v.reason .. "\n" end
+            writeFileAll(mw.file, table.concat(lines), "w")
             if not silent then sampAddChatMessage("{00FF00}[Fuck.lua MW] {FFFFFF}Активных загружено: {00FF00}" .. #mw.list, -1) end
         elseif loadMostWantedCache() then
             if not silent then sampAddChatMessage("{FFFF00}[Fuck.lua MW] {FFFFFF}Взят кэш: {00FF00}" .. #mw.list, -1) end
@@ -525,25 +558,33 @@ function syncMostWantedFromSite(silent)
         mw.sync_running = false
     end)
 end
+local function printRosterChat(prefix, header, items, formatter)
+    if #items == 0 then sampAddChatMessage(header, -1); return end
+    refreshNickIdCache()
+    sampAddChatMessage(prefix, -1)
+    for i, item in ipairs(items) do
+        local pid = mw.nick_cache[item.nick:lower()]
+        local id_tag = pid and ("{00FF00}[ID " .. pid .. "]") or "{AAAAAA}[не в игре]"
+        sampAddChatMessage(formatter(i, item, id_tag), -1)
+    end
+end
 function printMostWantedChat()
     if #mw.list == 0 then loadMostWantedCache() end
-    if #mw.list == 0 then sampAddChatMessage("{FFFF00}[Fuck.lua MW] {FFFFFF}Список пуст. Команда: {00FF00}/fuckmw sync", -1); return end
-    refreshNickIdCache()
-    sampAddChatMessage("{00FF00}[Fuck.lua MW] {FFFFFF}Синхр.: {FFFF00}" .. mw.last_sync .. " {FFFFFF}| Активных: {00FF00}" .. #mw.list, -1)
-    for i, item in ipairs(mw.list) do
-        local pid = mw.nick_cache[item.nick:lower()]
-        sampAddChatMessage(string.format("{FFFF00}%d. {FFFFFF}%s %s {FF5555}- %s", i, item.nick, pid and ("{00FF00}[ID " .. pid .. "]") or "{AAAAAA}[не в игре]", item.reason), -1)
-    end
+    printRosterChat(
+        "{00FF00}[Fuck.lua MW] {FFFFFF}Синхр.: {FFFF00}" .. mw.last_sync .. " {FFFFFF}| Активных: {00FF00}" .. #mw.list,
+        "{FFFF00}[Fuck.lua MW] {FFFFFF}Список пуст. Команда: {00FF00}/fuckmw sync",
+        mw.list,
+        function(i, item, id_tag) return string.format("{FFFF00}%d. {FFFFFF}%s %s {FF5555}- %s", i, item.nick, id_tag, item.reason) end
+    )
 end
 function printWantedDbChat()
     local items = getSortedWantedDb(os.clock())
-    if #items == 0 then sampAddChatMessage("{FFFF00}[Fuck.lua WD] {FFFFFF}Список пойманных в розыске пуст.", -1); return end
-    refreshNickIdCache()
-    sampAddChatMessage("{00FF00}[Fuck.lua WD] {FFFFFF}Пойманные в розыске: {00FF00}" .. #items, -1)
-    for i, item in ipairs(items) do
-        local pid = mw.nick_cache[item.nick:lower()]
-        sampAddChatMessage(string.format("{FFFF00}%d. {FFFFFF}%s %s {FF2400}[%d*] {FFD700}- %s", i, item.nick, pid and ("{00FF00}[ID " .. pid .. "]") or "{AAAAAA}[не в игре]", item.stars, item.crime), -1)
-    end
+    printRosterChat(
+        "{00FF00}[Fuck.lua WD] {FFFFFF}Пойманные в розыске: {00FF00}" .. #items,
+        "{FFFF00}[Fuck.lua WD] {FFFFFF}Список пойманных в розыске пуст.",
+        items,
+        function(i, item, id_tag) return string.format("{FFFF00}%d. {FFFFFF}%s %s {FF2400}[%d*] {FFD700}- %s", i, item.nick, id_tag, item.stars, item.crime) end
+    )
 end
 
 local function releaseHeliHover()
@@ -634,8 +675,9 @@ local function runCopReactionChain(tid)
             sendCopCommandFast("deject", tid, "/deject " .. tid, 14.0); wait(cop.cmd_delay_ms)
         end
         if isCopTargetValidForAction(tid, 65.0) then
-            sendCopCommandFast("su", tid, "/su " .. tid .. " " .. cop.su_stars .. " " .. cop.su_reason, 65.0); wait(1350)
-            if cop.retry.su and cop.su_ok_tid ~= tid and isCopTargetValidForAction(tid, 65.0) then cop.retry.su = false; sendCopCommandFast("su", tid, "/su " .. tid .. " " .. cop.su_stars .. " " .. cop.su_reason, 65.0); wait(1350) end
+            local su_cmd = "/su " .. tid .. " " .. cop.su_stars .. " " .. cop.su_reason
+            sendCopCommandFast("su", tid, su_cmd, 65.0); wait(1350)
+            if cop.retry.su and cop.su_ok_tid ~= tid and isCopTargetValidForAction(tid, 65.0) then cop.retry.su = false; sendCopCommandFast("su", tid, su_cmd, 65.0); wait(1350) end
         end
         if isCopTargetValidForAction(tid, 12.0) and cop.cuff_ok_tid ~= tid then
             sendCopCommandFast("cuff", tid, "/cuff " .. tid, 12.0); wait(1350)
@@ -706,8 +748,8 @@ end
 function sampev.onSendDeathNotification() handlePlayerDeath() end
 function sampev.onSendSpawn() cfg.death_handled, drug.timer_end, drug.ready_end = false, 0, 0 end
 function sampev.onPlayerQuit(playerId)
-    mdc.cops[playerId], mdc.wanted[playerId], mdc.clean[playerId], mdc.announced_wanted[playerId], cop.ejected[playerId] = nil, nil, nil, nil, nil
-    mdcClearBlip(playerId); if mdc.waiting and mdc.pid == playerId then mdcReset() end; if cop.tracked_id == playerId then resetCopTrackingState() end
+    mdcClearPlayerState(playerId)
+    if mdc.waiting and mdc.pid == playerId then mdcReset() end; if cop.tracked_id == playerId then resetCopTrackingState() end
 end
 function executeSbiv()
     if not doesCharExist(PLAYER_PED) then return end
@@ -724,7 +766,6 @@ local function getDotaSoundPath(fname)
     return nil
 end
 function triggerDotaStreak(streak)
-    local names = { "firstblood.mp3", "announcer_kill_double_01.mp3", "announcer_kill_triple_01.mp3", "announcer_kill_ultra_01.mp3", "announcer_kill_rampage_01.mp3", "holyshit_3.mp3" }
     local idx = math.min(streak, 6)
     if streak == 1 then state.streak_text, state.streak_col = "FIRST BLOOD!", 0xFFFF2400
     elseif streak == 2 then state.streak_text, state.streak_col = "DOUBLE KILL!", 0xFFFFA500
@@ -736,9 +777,9 @@ function triggerDotaStreak(streak)
     local function playStream(s) if not s or s == 0 then return false end; pcall(setAudioStreamState, s, 0); pcall(setAudioStreamVolume, s, 1.0); return pcall(setAudioStreamState, s, 1) end
     if not playStream(state.dota_streams[idx]) then
         if state.dota_streams[idx] then pcall(releaseAudioStream, state.dota_streams[idx]); state.dota_streams[idx] = nil end
-        local path = getDotaSoundPath(names[idx])
+        local path = getDotaSoundPath(DOTA_SOUNDS[idx])
         if path then local ok, s = pcall(loadAudioStream, path); if ok and s and s ~= 0 then state.dota_streams[idx] = s; if playStream(s) then return end end
-        elseif not state.dota_warned then state.dota_warned = true; sampAddChatMessage("{FF5555}[Fuck.lua] {FFFFFF}Не найден файл озвучки: " .. names[idx], -1) end
+        elseif not state.dota_warned then state.dota_warned = true; sampAddChatMessage("{FF5555}[Fuck.lua] {FFFFFF}Не найден файл озвучки: " .. DOTA_SOUNDS[idx], -1) end
         playSound(1139)
     end
 end
@@ -852,6 +893,11 @@ function sampev.onServerMessage(_, text)
     end
 end
 
+local function clearMdcCache()
+    mdc.wanted, mdc.clean, mdc.announced_wanted, mdc.cops = {}, {}, {}, {}
+    mdcClearAll()
+end
+
 local function handleFuckCommand(cmd)
     local name, arg = cmd:match("^/(%S+)%s*(.*)$"); if not name then return false end; name = name:lower(); arg = trimStr(arg)
     if name == "fuck" then
@@ -865,11 +911,12 @@ local function handleFuckCommand(cmd)
         if arg:lower() == "clear" then mdc.wanted_db, mw.sorted_cache, mw.sorted_cache_t = {}, {}, 0; sampAddChatMessage("{00FF00}[Fuck.lua WD] {FFFFFF}Список пойманных очищен.", -1) else printWantedDbChat() end; return true
     elseif name == "fuckmdc" then
         local sub, val = arg:match("^(%S+)%s*(.*)$"); sub = (sub or ""):lower()
-        if sub == "clear" then mdc.wanted, mdc.clean, mdc.announced_wanted, mdc.cops = {}, {}, {}, {}; mdcClearAll(); sampAddChatMessage("{00FF00}[MDC] {FFFFFF}Кэш очищен", -1)
+        if sub == "clear" then clearMdcCache(); sampAddChatMessage("{00FF00}[MDC] {FFFFFF}Кэш очищен", -1)
         elseif sub == "debug" then mdc.debug = not mdc.debug; sampAddChatMessage("{00FF00}[MDC] {FFFFFF}Debug: " .. (mdc.debug and "ВКЛ" or "ВЫКЛ"), -1)
         elseif sub == "clean" then mdc.show_clean_tag = not mdc.show_clean_tag; sampAddChatMessage("{00FF00}[MDC] {FFFFFF}Метки [ЧИСТ]: " .. (mdc.show_clean_tag and "ВКЛ" or "ВЫКЛ"), -1)
-        elseif sub == "delay" or sub == "ms" then local n = tonumber(val); if n then setMdcDelayMs(n); saveBinds(); sampAddChatMessage(string.format("{00FF00}[MDC] {FFFFFF}Задержка: {FFFF00}%d мс", mdc.delay_ms), -1) end
-        elseif tonumber(sub) then setMdcDelayMs(tonumber(sub)); saveBinds(); sampAddChatMessage(string.format("{00FF00}[MDC] {FFFFFF}Задержка: {FFFF00}%d мс", mdc.delay_ms), -1)
+        elseif sub == "delay" or sub == "ms" or tonumber(sub) then
+            local n = tonumber(sub == "delay" or sub == "ms" and val or sub)
+            if n then setMdcDelayMs(n); saveBinds(); sampAddChatMessage(string.format("{00FF00}[MDC] {FFFFFF}Задержка: {FFFF00}%d мс", mdc.delay_ms), -1) end
         elseif sub == "" then mdc.enabled = not mdc.enabled; mdcReset(); if not mdc.enabled then mdcClearAll() end; sampAddChatMessage(string.format("{00FF00}[MDC] {FFFFFF}%s {78909C}| Задержка: {FFFF00}%d мс", mdc.enabled and "{00FF00}ВКЛ" or "{FF2400}ВЫКЛ", mdc.delay_ms), -1) end
         return true
     elseif name == "fuckheli" then heli.enabled = not heli.enabled; if not heli.enabled then releaseHeliHover() end; saveBinds(); return true
@@ -1004,17 +1051,17 @@ function drawFastClown(hx, hy, cr, cw, cg)
     renderDrawBox(hx - 5, hy, 10, 8, cr); renderDrawBox(hx - 12, hy + 12, 24, 4, cr)
 end
 function drawScreenWelcome(a)
-    local cg, cw, cr = bit.bor(bit.lshift(a, 24), 0x00FF00), bit.bor(bit.lshift(a, 24), 0xFFFFFF), bit.bor(bit.lshift(a, 24), 0xFF1E1E)
-    renderDrawBox(ui.cx - 310, ui.cy - 110, 620, 225, bit.bor(bit.lshift(math.floor(a * 0.65), 24), 0x050505))
+    local cg, cw, cr = argb(a, 0x00FF00), argb(a, 0xFFFFFF), argb(a, 0xFF1E1E)
+    renderDrawBox(ui.cx - 310, ui.cy - 110, 620, 225, argb(math.floor(a * 0.65), 0x050505))
     renderDrawBox(ui.cx - 310, ui.cy - 110, 620, 2, cg); renderDrawBox(ui.cx - 310, ui.cy + 113, 620, 2, cg)
     drawFastClown(ui.cx, ui.cy - 55, cr, cw, cg)
     renderFontDrawText(ui.fonts.big, "WELCOME TO FUCK.LUA", ui.cx - ui.title_w, ui.cy + 5, cg); renderFontDrawText(ui.fonts.sub, "BY ISAAC FISHER", ui.cx - ui.sub_w, ui.cy + 60, cw)
 end
 function drawKillBanner(a)
     local by = ui.sh - 155
-    local cg, cw, cr = bit.bor(bit.lshift(a, 24), 0x00FF00), bit.bor(bit.lshift(a, 24), 0xFFFFFF), bit.bor(bit.lshift(a, 24), 0xFF1E1E)
-    renderFontDrawText(ui.fonts.streak, state.streak_text, ui.cx - state.streak_w, by - 36, bit.bor(bit.lshift(a, 24), bit.band(state.streak_col, 0x00FFFFFF)))
-    renderDrawBox(ui.cx - 230, by, 460, 48, bit.bor(bit.lshift(math.floor(a * 0.70), 24), 0x080808)); renderDrawBox(ui.cx - 230, by, 460, 2, cg); renderDrawBox(ui.cx - 230, by + 46, 460, 2, cg)
+    local cg, cw, cr = argb(a, 0x00FF00), argb(a, 0xFFFFFF), argb(a, 0xFF1E1E)
+    renderFontDrawText(ui.fonts.streak, state.streak_text, ui.cx - state.streak_w, by - 36, argb(a, bit.band(state.streak_col, 0x00FFFFFF)))
+    renderDrawBox(ui.cx - 230, by, 460, 48, argb(math.floor(a * 0.70), 0x080808)); renderDrawBox(ui.cx - 230, by, 460, 2, cg); renderDrawBox(ui.cx - 230, by + 46, 460, 2, cg)
     drawFastClown(ui.cx - 202, by + 24, cr, cw, cg)
     renderFontDrawText(ui.fonts.soul, "ДУША ПОГЛОЩЕНА: " .. state.killed_nick, ui.cx - 172, by + 6, cw)
     renderFontDrawText(ui.fonts.soul, "ВСЕГО ДУШ В КОЛЛЕКЦИИ: " .. state.souls, ui.cx - 172, by + 25, cg)
@@ -1025,7 +1072,7 @@ function drawRangeIndicator()
     if valid and tp then
         local mx, my, mz = getCharCoordinates(PLAYER_PED); local tx, ty, tz = getCharCoordinates(tp); local d = getDistanceBetweenCoords3d(mx, my, mz, tx, ty, tz)
         local txt = string.format("%.1f / %.0f м [%s]", d, md, d <= md and "ПОПАДЕТ" or "НЕ ДОЛЕТИТ")
-        renderFontDrawText(ui.fonts.dist, txt, ui.aim_x - math.floor(renderGetFontDrawTextLength(ui.fonts.dist, txt) / 2), ui.aim_y, d <= md and 0xFF00FF00 or 0xFFFF2400)
+        drawCenteredText(ui.fonts.dist, txt, ui.aim_x, ui.aim_y, d <= md and 0xFF00FF00 or 0xFFFF2400)
     end
 end
 function drawDrugTimer(now)
@@ -1072,6 +1119,14 @@ local function drawMetricCard(x, y, w, h, title, val, sub, ac)
     renderDrawBox(x, y, w, h, 0xE60B151B); drawRectBorder(x, y, w, h, 1, 0xFF1F3B47); drawCornerBrackets(x, y, w, h, 10, 2, ac)
     renderFontDrawText(ui.fonts.m_small, title, x + 52, y + 8, 0xFFB0BEC5); renderFontDrawText(ui.fonts.m_title, val, x + 52, y + 22, ac); renderFontDrawText(ui.fonts.m_small, sub, x + 52, y + 45, 0xFF78909C)
     renderDrawBox(x+12, y+14, 32, 32, 0x22FFFFFF); drawRectBorder(x+12, y+14, 32, 32, 1, ac); renderDrawBox(x+20, y+22, 16, 16, ac)
+end
+local function drawRosterRows(items, by, mx, cw, cy_c, right_formatter)
+    for i = 1, math.min(10, #items) do
+        local it = items[i]; local pid = mw.nick_cache[it.nick:lower()]; local ry = by + 76 + (i-1)*25
+        renderFontDrawText(ui.fonts.m_desc, i .. ". " .. it.nick, mx+26, ry, cw)
+        renderFontDrawText(ui.fonts.m_desc, pid and ("[ID " .. pid .. "]") or "[не в игре]", mx+235, ry, pid and 0xFF00E676 or cy_c)
+        right_formatter(it, ry)
+    end
 end
 
 function drawInfoMenu(now)
@@ -1122,23 +1177,18 @@ function drawInfoMenu(now)
         renderFontDrawText(ui.fonts.m_title, "MOST WANTED (ru.fbi-evolve.com)", mx + 24, by + 12, cr)
         if drawMenuToggle(mx+mw_w-146, by+10, 122, 28, mw.sync_running and "Обновляю..." or "Обновить", not mw.sync_running, cg, cur_x, cur_y, click) then syncMostWantedFromSite(false); playSound(1058) end
         renderFontDrawText(ui.fonts.m_desc, "Синхр.: " .. mw.last_sync .. "  |  Активных: " .. #mw.list, mx + 24, by + 42, cy_c)
-        for i = 1, math.min(10, #mw.list) do
-            local it = mw.list[i]; local pid = mw.nick_cache[it.nick:lower()]; local ry = by + 76 + (i-1)*25
-            renderFontDrawText(ui.fonts.m_desc, i .. ". " .. it.nick, mx+26, ry, cw); renderFontDrawText(ui.fonts.m_desc, pid and ("[ID " .. pid .. "]") or "[не в игре]", mx+235, ry, pid and cg or cy_c); renderFontDrawText(ui.fonts.m_desc, it.reason, mx+345, ry, cr)
-        end
+        drawRosterRows(mw.list, by, mx, cw, cy_c, function(it, ry) renderFontDrawText(ui.fonts.m_desc, it.reason, mx+345, ry, cr) end)
     elseif mw.menu_tab == "mdc" then
         refreshNickIdCache(now); renderDrawBox(mx+12, by, mw_w-24, bh, 0xE60A1318); drawRectBorder(mx+12, by, mw_w-24, bh, 1, 0xFF1F3B47)
         local db = getSortedWantedDb(now); renderFontDrawText(ui.fonts.m_title, "MDC RADAR & WANTED DB (/fuckwd)", mx + 24, by + 12, cg)
         renderFontDrawText(ui.fonts.m_desc, string.format("Задержка: %d мс  |  В базе /fuckwd: %d", mdc.delay_ms, #db), mx + 24, by + 42, cy_c)
         local dx, dy = mx + mw_w - 318, by + 10
-        if drawMenuToggle(dx, dy, 66, 28, "-200", false, cyel, cur_x, cur_y, click) then setMdcDelayMs(mdc.delay_ms-200); saveBinds(); playSound(1058) end
-        if drawMenuToggle(dx+72, dy, 62, 28, "-50", false, cyel, cur_x, cur_y, click) then setMdcDelayMs(mdc.delay_ms-50); saveBinds(); playSound(1058) end
-        if drawMenuToggle(dx+140, dy, 62, 28, "+50", false, cg, cur_x, cur_y, click) then setMdcDelayMs(mdc.delay_ms+50); saveBinds(); playSound(1058) end
-        if drawMenuToggle(dx+208, dy, 66, 28, "+200", false, cg, cur_x, cur_y, click) then setMdcDelayMs(mdc.delay_ms+200); saveBinds(); playSound(1058) end
-        for i = 1, math.min(10, #db) do
-            local it = db[i]; local pid = mw.nick_cache[it.nick:lower()]; local ry = by + 76 + (i-1)*25
-            renderFontDrawText(ui.fonts.m_desc, i .. ". " .. it.nick, mx+26, ry, cw); renderFontDrawText(ui.fonts.m_desc, pid and ("[ID " .. pid .. "]") or "[не в игре]", mx+235, ry, pid and cg or cy_c); renderFontDrawText(ui.fonts.m_desc, string.format("[%d*] %s", it.stars, it.crime), mx+345, ry, cyel)
+        local deltas = { { -200, 0, 66, cyel }, { -50, 72, 62, cyel }, { 50, 140, 62, cg }, { 200, 208, 66, cg } }
+        for _, d in ipairs(deltas) do
+            local lbl = (d[1] > 0 and "+" or "") .. d[1]
+            if drawMenuToggle(dx + d[2], dy, d[3], 28, lbl, false, d[4], cur_x, cur_y, click) then setMdcDelayMs(mdc.delay_ms + d[1]); saveBinds(); playSound(1058) end
         end
+        drawRosterRows(db, by, mx, cw, cy_c, function(it, ry) renderFontDrawText(ui.fonts.m_desc, string.format("[%d*] %s", it.stars, it.crime), mx+345, ry, cyel) end)
     else
         renderDrawBox(mx+12, by, mw_w-24, bh, 0xE60A1318); drawRectBorder(mx+12, by, mw_w-24, bh, 1, 0xFF1F3B47)
         renderFontDrawText(ui.fonts.m_title, "БИНДЫ И ДОПОЛНИТЕЛЬНЫЕ ПАРАМЕТРЫ", mx + 24, by + 12, cg)
@@ -1146,17 +1196,17 @@ function drawInfoMenu(now)
         if drawMenuToggle(mx+24, by+140, 190, 34, "Проверить обнову", not upd.running, cg, cur_x, cur_y, click) then checkAndUpdateFuckScript(false, false); playSound(1058) end
         if drawMenuToggle(mx+226, by+140, 190, 34, "Откат (.bak)", false, cyel, cur_x, cur_y, click) then rollbackFuckScript(); playSound(1052) end
         if drawMenuToggle(mx+24, by+186, 190, 34, "Очистить базу /fuckwd", false, cr, cur_x, cur_y, click) then mdc.wanted_db, mw.sorted_cache, mw.sorted_cache_t = {}, {}, 0; playSound(1052) end
-        if drawMenuToggle(mx+226, by+186, 190, 34, "Сброс кэша MDC", false, cyel, cur_x, cur_y, click) then mdc.wanted, mdc.clean, mdc.announced_wanted, mdc.cops = {}, {}, {}, {}; mdcClearAll(); playSound(1052) end
+        if drawMenuToggle(mx+226, by+186, 190, 34, "Сброс кэша MDC", false, cyel, cur_x, cur_y, click) then clearMdcCache(); playSound(1052) end
     end
 
     local bny = my + 436; renderDrawBox(mx+12, bny, mw_w-24, 72, 0xE60A1318); drawRectBorder(mx+12, bny, mw_w-24, 72, 1, 0xFF1F3B47)
     renderFontDrawText(ui.fonts.m_small, "Юз:", mx+20, bny+7, cy_c); local b1 = cfg.waiting_bind == "drugs" and "..." or getKeyNameSafe(cfg.key_drugs)
     renderDrawBox(mx+18, bny+23, 62, 34, cfg.waiting_bind == "drugs" and 0x55FFD54F or 0xCC111C22); drawRectBorder(mx+18, bny+23, 62, 34, 1, 0xFF2B4A58)
-    renderFontDrawText(ui.fonts.m_small, b1, mx+18+math.floor((62-renderGetFontDrawTextLength(ui.fonts.m_small, b1))/2), bny+34, cw)
+    drawCenteredText(ui.fonts.m_small, b1, mx+49, bny+34, cw)
     if isCursorInBox(mx+18, bny+23, 62, 34, cur_x, cur_y) and click then cfg.waiting_bind = "drugs"; playSound(1058) end
     renderFontDrawText(ui.fonts.m_small, "Сбив:", mx+88, bny+7, cy_c); local b2 = cfg.waiting_bind == "sbiv" and "..." or getKeyNameSafe(cfg.key_sbiv)
     renderDrawBox(mx+86, bny+23, 54, 34, cfg.waiting_bind == "sbiv" and 0x55FFD54F or 0xCC111C22); drawRectBorder(mx+86, bny+23, 54, 34, 1, 0xFF2B4A58)
-    renderFontDrawText(ui.fonts.m_small, b2, mx+86+math.floor((54-renderGetFontDrawTextLength(ui.fonts.m_small, b2))/2), bny+34, cw)
+    drawCenteredText(ui.fonts.m_small, b2, mx+113, bny+34, cw)
     if isCursorInBox(mx+86, bny+23, 54, 34, cur_x, cur_y) and click then cfg.waiting_bind = "sbiv"; playSound(1058) end
     if drawMenuToggle(mx+146, bny+23, 74, 34, cfg.sbiv_mode == 1 and "[Прогр.]" or "[/piss]", cfg.sbiv_mode == 1, cyel, cur_x, cur_y, click) then cfg.sbiv_mode = (cfg.sbiv_mode == 1) and 2 or 1; saveBinds(); playSound(1058) end
     renderFontDrawText(ui.fonts.m_small, "ХП до:", mx+232, bny+7, cy_c); renderDrawBox(mx+226, bny+23, 62, 34, 0xCC111C22); drawRectBorder(mx+226, bny+23, 62, 34, 1, 0xFF2B4A58)
@@ -1183,8 +1233,8 @@ function useSmartDrugs()
     if g > 0 then drug.last_cmd_t = os.clock(); startDrugTimer(drug.cooldown, drug.last_cmd_t); sampSendChat("/usedrugs " .. g) end
 end
 function loadBinds()
-    local f = io.open(cfg.binds_file, "r"); if not f then saveBinds(); return end; local c = f:read("*a"); f:close()
-    local kd, ks, mhp, ten, tcd, _, sm, _, al, chen, cbub, cwarn, hen, mdc_d = c:match("(%d+)%s+(%d+)%s+(%d+)%s*(%d*)%s*([%d%.]*)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)")
+    local c = readFileAll(cfg.binds_file, "r"); if not c then saveBinds(); return end
+    local kd, ks, mhp, ten, tcd, sm, al, chen, cbub, cwarn, hen, mdc_d = c:match("(%d+)%s+(%d+)%s+(%d+)%s*(%d*)%s*([%d%.]*)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)")
     if kd and ks and mhp then
         cfg.key_drugs, cfg.key_sbiv, cfg.max_hp_limit = tonumber(kd), tonumber(ks), tonumber(mhp)
         if ten ~= "" then drug.enabled = tonumber(ten) == 1 end; if tcd ~= "" then drug.cooldown = tonumber(tcd) or 60.0 end
@@ -1195,13 +1245,15 @@ function loadBinds()
     end
 end
 function saveBinds()
-    local f = io.open(cfg.binds_file, "w"); if not f then return end
-    f:write(string.format("%d %d %d %d %.0f 0 %d 0 %d %d %d %d %d %d", cfg.key_drugs, cfg.key_sbiv, cfg.max_hp_limit, drug.enabled and 1 or 0, drug.cooldown, cfg.sbiv_mode, cfg.anti_lomka and 1 or 0, cam.enabled and 1 or 0, cam.bubble and 1 or 0, cam.antiwarning and 1 or 0, heli.enabled and 1 or 0, mdc.delay_ms)); f:close()
+    writeFileAll(cfg.binds_file, string.format("%d %d %d %d %.0f %d %d %d %d %d %d %d",
+        cfg.key_drugs, cfg.key_sbiv, cfg.max_hp_limit, drug.enabled and 1 or 0, drug.cooldown,
+        cfg.sbiv_mode, cfg.anti_lomka and 1 or 0, cam.enabled and 1 or 0, cam.bubble and 1 or 0,
+        cam.antiwarning and 1 or 0, heli.enabled and 1 or 0, mdc.delay_ms), "w")
 end
-function loadPhrases() local f = io.open(sms.file, "r"); if not f then return end; local t = {}; for l in f:lines() do l = l:gsub("\r", ""); if l ~= "" then t[#t+1] = l end end; f:close(); if #t > 0 then sms.phrases = t end end
-function savePhrases() local f = io.open(sms.file, "w"); if not f then return end; for _, p in ipairs(sms.phrases) do f:write(p .. "\n") end; f:close() end
-function loadSoulsCount() local f = io.open(state.souls_file, "r"); if f then state.souls = tonumber(f:read("*a")) or state.souls; f:close() end end
-function saveSoulsCount() local f = io.open(state.souls_file, "w"); if f then f:write(tostring(state.souls)); f:close() end end
+function loadPhrases() local raw = readFileAll(sms.file, "r"); if not raw then return end; local t = {}; for l in raw:gmatch("[^\r\n]+") do l = trimStr(l); if l ~= "" then t[#t+1] = l end end; if #t > 0 then sms.phrases = t end end
+function savePhrases() writeFileAll(sms.file, table.concat(sms.phrases, "\n") .. "\n", "w") end
+function loadSoulsCount() local raw = readFileAll(state.souls_file, "r"); if raw then state.souls = tonumber(raw) or state.souls end end
+function saveSoulsCount() writeFileAll(state.souls_file, tostring(state.souls), "w") end
 function loadBannerTexture()
     if not renderLoadTextureFromFile then return end
     for _, path in ipairs({ getAbsPath("moonloader\\resource\\fuck_banner.png"), "moonloader/resource/fuck_banner.png", "moonloader/resource/fuck_banner.jpg" }) do
@@ -1209,7 +1261,6 @@ function loadBannerTexture()
     end
 end
 function preloadDotaSounds()
-    local names = { "firstblood.mp3", "announcer_kill_double_01.mp3", "announcer_kill_triple_01.mp3", "announcer_kill_ultra_01.mp3", "announcer_kill_rampage_01.mp3", "holyshit_3.mp3" }
-    for k, fn in ipairs(names) do local p = getDotaSoundPath(fn); if p then local ok, s = pcall(loadAudioStream, p); if ok and s and s ~= 0 then pcall(setAudioStreamVolume, s, 1.0); state.dota_streams[k] = s end end end
+    for k, fn in ipairs(DOTA_SOUNDS) do local p = getDotaSoundPath(fn); if p then local ok, s = pcall(loadAudioStream, p); if ok and s and s ~= 0 then pcall(setAudioStreamVolume, s, 1.0); state.dota_streams[k] = s end end end
 end
 function playSound(id) if doesCharExist(PLAYER_PED) then local x, y, z = getCharCoordinates(PLAYER_PED); addOneOffSound(x, y, z, id) end end
