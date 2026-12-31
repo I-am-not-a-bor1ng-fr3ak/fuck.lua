@@ -33,7 +33,7 @@ if ffi_ok then
     ]])
 end
 
-local SCRIPT_VERSION = "2.6.1"
+local SCRIPT_VERSION = "2.6.2"
 
 local upd = {
     manifest_url = "https://raw.githubusercontent.com/I-am-not-a-bor1ng-fr3ak/fuck.lua/main/version.json",
@@ -338,6 +338,8 @@ function checkAndUpdateFuckScript(only_check, silent_if_same)
         if not ok_dl then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Ошибка скачивания: " .. err_dl, -1); upd.running = false; return end
         local code = readFileAll(upd.new_file, "rb")
         if not code then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Файл обновления не создан.", -1); upd.running = false; return end
+        local b1, b2, b3 = code:byte(1, 3)
+        sampAddChatMessage(string.format("{FFFF00}[UPD DBG] {FFFFFF}len=%d bytes=%s,%s,%s", #code, tostring(b1), tostring(b2), tostring(b3)), -1)
         if code:match("^%s*<") or code:find("404: Not Found", 1, true) then sampAddChatMessage("{FF5555}[Fuck.lua UPD] {FFFFFF}Сервер вернул HTML/404 вместо Lua.", -1); upd.running = false; return end
         if #code < 4096 then sampAddChatMessage(string.format("{FF5555}[Fuck.lua UPD] {FFFFFF}Скачан некорректный файл (%d Б).", #code), -1); upd.running = false; return end
         local target = resolveTargetScriptPath()
@@ -915,7 +917,7 @@ local function handleFuckCommand(cmd)
         elseif sub == "debug" then mdc.debug = not mdc.debug; sampAddChatMessage("{00FF00}[MDC] {FFFFFF}Debug: " .. (mdc.debug and "ВКЛ" or "ВЫКЛ"), -1)
         elseif sub == "clean" then mdc.show_clean_tag = not mdc.show_clean_tag; sampAddChatMessage("{00FF00}[MDC] {FFFFFF}Метки [ЧИСТ]: " .. (mdc.show_clean_tag and "ВКЛ" or "ВЫКЛ"), -1)
         elseif sub == "delay" or sub == "ms" or tonumber(sub) then
-            local n = tonumber(sub == "delay" or sub == "ms" and val or sub)
+            local n = tonumber((sub == "delay" or sub == "ms") and val or sub)
             if n then setMdcDelayMs(n); saveBinds(); sampAddChatMessage(string.format("{00FF00}[MDC] {FFFFFF}Задержка: {FFFF00}%d мс", mdc.delay_ms), -1) end
         elseif sub == "" then mdc.enabled = not mdc.enabled; mdcReset(); if not mdc.enabled then mdcClearAll() end; sampAddChatMessage(string.format("{00FF00}[MDC] {FFFFFF}%s {78909C}| Задержка: {FFFF00}%d мс", mdc.enabled and "{00FF00}ВКЛ" or "{FF2400}ВЫКЛ", mdc.delay_ms), -1) end
         return true
