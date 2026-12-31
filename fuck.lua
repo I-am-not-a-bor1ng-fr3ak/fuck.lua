@@ -33,7 +33,7 @@ if ffi_ok then
     ]])
 end
 
-local SCRIPT_VERSION = "2.6.0"
+local SCRIPT_VERSION = "2.6.1"
 
 local upd = {
     manifest_url = "https://raw.githubusercontent.com/I-am-not-a-bor1ng-fr3ak/fuck.lua/main/version.json",
